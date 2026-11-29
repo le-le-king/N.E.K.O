@@ -2694,8 +2694,12 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     // position owner per pointer event, like the original per-tick path).
     for (let sweepStep = 1; sweepStep <= sweepSteps; sweepStep += 1) {
         const sweepRatio = sweepStep / sweepSteps;
+        const prevSweepX = body.x;
+        const prevSweepY = body.y;
         body.x = sweepFromX + (clampedX - sweepFromX) * sweepRatio;
         body.y = sweepFromY + (clampedY - sweepFromY) * sweepRatio;
+        const stepDx = body.x - prevSweepX;
+        const stepDy = body.y - prevSweepY;
         const catBefore = pushedCat && !pushedCat.dragging ? { x: pushedCat.x, y: pushedCat.y } : null;
         _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
         // When the drag pushes the grounded cat (a ball ground into it), the
@@ -2705,11 +2709,43 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         if (catBefore && window.NekoDesktopWindowGravity?.collideDesktopBody?.(button, pushedCat, 0, catBefore)) {
             _setNekoIdleCat1PlaygroundBodyPosition(pushedCat, pushedCat.x, pushedCat.y, { force: pushedCat.desktop });
         }
+        // A slow vertical press onto a grounded body used to jam: the Y
+        // pushout is cancelled by the floor clamp, and the resolver's
+        // downward impulse re-applied every resolve read as the ball
+        // rolling away fast after a slow touch. Clear such contact
+        // horizontally with a gentle slide and no vertical impulse instead.
+        if (Math.abs(stepDy) > Math.abs(stepDx)) {
+            state.bodies.forEach((other) => {
+                if (!other || other === body || other.dragging || other.actionControl || !other.grounded) return;
+                const draggedRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+                const otherRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(other);
+                const overlapXNow = Math.min(draggedRect.right, otherRect.right) - Math.max(draggedRect.left, otherRect.left);
+                const overlapYNow = Math.min(draggedRect.bottom, otherRect.bottom) - Math.max(draggedRect.top, otherRect.top);
+                if (overlapXNow <= 0 || overlapYNow <= 0) return;
+                const awayX = (otherRect.left + otherRect.width / 2) >= (draggedRect.left + draggedRect.width / 2) ? 1 : -1;
+                other.x += awayX * (overlapXNow + 2);
+                other.vx = awayX * 60;
+                other.vy = 0;
+                _clampNekoIdleCat1PlaygroundBodyToBounds(other);
+                _setNekoIdleCat1PlaygroundBodyPosition(other, other.x, other.y, { force: other.desktop });
+            });
+        }
     }
     // Publish each moved body once per pointer event, then resolve once more
     // so a final separation cannot leave a body inside a third one.
     _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
     _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.desktop });
+    // The contact impulse scales with how fast the drag moves: a slow touch
+    // nudges the ball aside gently, a fast swing smacks it into a slide.
+    // The resolver's impulse was a constant and read as the ball rolling
+    // away fast even on a slow touch.
+    const dragSpeed = sweepDistance / (sweepSteps * 0.016);
+    const speedScale = Math.min(1, Math.max(0.12, dragSpeed / 900));
+    state.bodies.forEach((other) => {
+        if (!other || other === body || other.dragging) return;
+        other.vx *= speedScale;
+        other.vy *= speedScale;
+    });
     if (body.id === 'cat') window.NekoDesktopWindowGravity?.dragBody?.(button, body);
     state.pointerMoved = state.pointerMoved || movedPastThreshold;
     _recordNekoIdleCat1PlaygroundPointerSample(state, event, {

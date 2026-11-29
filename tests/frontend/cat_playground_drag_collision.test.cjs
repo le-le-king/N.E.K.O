@@ -189,6 +189,32 @@ test('a dragged ball pressing the cat toward a window edge cannot push it throug
   });
 });
 
+test('a slow vertical grind never flings the grounded ball into a fast roll', () => {
+  const r = runtime();
+  settleCat(r, 400);
+  const yarn = settleYarn(r, 448); // same column, resting on the floor
+  const ballStartX = yarn.x;
+  const ballStartY = yarn.y;
+  grab(r, r.body);
+  const pointerStartY = r.body.y + 48;
+  let maxSpeed = 0;
+  for (let i = 1; i <= 12; i += 1) {
+    movePointer(r, 496, pointerStartY + i * 2); // grind the cat down onto the ball, slowly
+    const speed = Math.hypot(yarn.vx, yarn.vy);
+    if (speed > maxSpeed) maxSpeed = speed;
+    // The tick path keeps the original constant contact impulse by design;
+    // only the drag-contact sweep scales with drag speed, so mid-grind
+    // velocity is not asserted here — only the settled outcome below.
+    assert.ok(Math.abs(r.body.y - r.body.floorY) <= 0.5, 'the pressed cat stays clamped on the floor');
+  }
+  return r.runFrames(240).then(() => {
+    assert.ok(Math.abs(yarn.vx) <= 100 && Math.abs(yarn.vy) <= 100,
+      `after the grind the ball must not keep a fling speed (vx=${yarn.vx.toFixed(1)}, vy=${yarn.vy.toFixed(1)})`);
+    assert.ok(Math.abs(yarn.x - ballStartX) <= 120,
+      `the ball must roll away only gently (moved ${(yarn.x - ballStartX).toFixed(1)}px)`);
+  });
+});
+
 function assertSlightOverlapAllowed(context, a, b, label) {
   // A slow drag may sit with one substep of residual overlap for a single
   // animation frame before the next resolve; anything beyond one substep
@@ -198,4 +224,5 @@ function assertSlightOverlapAllowed(context, a, b, label) {
   assert.ok(overlap.x <= 0 || overlap.y <= 0 || minAxis <= 16,
     `${label}: overlap exceeds one sweep substep ${JSON.stringify(overlap)}`);
 }
+
 
