@@ -2692,6 +2692,14 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     // Substeps only move the dragged body's physics coordinates; the DOM, the
     // desktop mirror and pair-move bounds publish once after the loop (one
     // position owner per pointer event, like the original per-tick path).
+    const sweptBodies = new Map();
+    // Remember each body's pre-event velocity: the impulse scaling below
+    // must only touch the momentum added during THIS pointer event, never
+    // the speed a body already built up across a fast multi-event swing.
+    state.bodies.forEach((other) => {
+        if (!other || other === body || other.dragging) return;
+        sweptBodies.set(other, { vx: other.vx, vy: other.vy });
+    });
     for (let sweepStep = 1; sweepStep <= sweepSteps; sweepStep += 1) {
         const sweepRatio = sweepStep / sweepSteps;
         const prevSweepX = body.x;
@@ -2738,13 +2746,17 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     // The contact impulse scales with how fast the drag moves: a slow touch
     // nudges the ball aside gently, a fast swing smacks it into a slide.
     // The resolver's impulse was a constant and read as the ball rolling
-    // away fast even on a slow touch.
+    // away fast even on a slow touch. Only the impulse added during this
+    // event is scaled; velocities carried over from earlier events (the
+    // inertia of a fast swing) survive untouched.
     const dragSpeed = sweepDistance / (sweepSteps * 0.016);
     const speedScale = Math.min(1, Math.max(0.12, dragSpeed / 900));
     state.bodies.forEach((other) => {
         if (!other || other === body || other.dragging) return;
-        other.vx *= speedScale;
-        other.vy *= speedScale;
+        const velocityBefore = sweptBodies.get(other);
+        if (!velocityBefore) return;
+        other.vx = velocityBefore.vx + (other.vx - velocityBefore.vx) * speedScale;
+        other.vy = velocityBefore.vy + (other.vy - velocityBefore.vy) * speedScale;
     });
     if (body.id === 'cat') window.NekoDesktopWindowGravity?.dragBody?.(button, body);
     state.pointerMoved = state.pointerMoved || movedPastThreshold;
