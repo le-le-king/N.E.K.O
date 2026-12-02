@@ -2261,7 +2261,46 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
         ? { x: desktopCatBeforePairs.x, y: desktopCatBeforePairs.y }
         : null;
 
+    const positionsBeforeResolve = new Map();
+    state.bodies.forEach((body) => {
+        if (body) positionsBeforeResolve.set(body, { x: body.x, y: body.y });
+    });
     if (_resolveNekoIdleCat1PlaygroundBodyCollisions(state)) {
+        // During a drag the resolver's contact impulse is the constant 220
+        // (the dragged body has no frame velocity for a momentum-based
+        // response), so a deep overlap ejects the other body by the full
+        // overlap at a speed that scales with inverse mass — reads as the
+        // ball teleporting and flying off identically for slow and fast
+        // drags. Cap the per-frame position correction and recalibrate the
+        // added impulse against the drag speed the pointer events measured
+        // (fading between events). Never touches the free-body elastic path.
+        const draggingBody = state.pointerBodyId ? state.bodies.get(state.pointerBodyId) : null;
+        if (draggingBody && draggingBody.dragging) {
+            const dragSpeed = Math.max(0, Number(state.lastDragSpeedPxPerSec) || 0);
+            state.lastDragSpeedPxPerSec = dragSpeed * 0.85;
+            const impulseBase = Math.max(20, Math.min(400, dragSpeed * 0.45));
+            state.bodies.forEach((body) => {
+                const before = positionsBeforeResolve.get(body);
+                if (!before || body.dragging) return;
+                const dx = body.x - before.x;
+                const dy = body.y - before.y;
+                const drift = Math.hypot(dx, dy);
+                if (drift > 24) {
+                    const s = 24 / drift;
+                    body.x = before.x + dx * s;
+                    body.y = before.y + dy * s;
+                }
+                const speed = Math.hypot(body.vx, body.vy);
+                if (speed <= 1) return;
+                const inverseMass = Number(body.inverseMass) || 1;
+                const ratio = Math.max(0, Math.min(1,
+                    speed / (_NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC * inverseMass)));
+                const newSpeed = Math.min(900, impulseBase * inverseMass * ratio);
+                const scale = newSpeed / speed;
+                body.vx *= scale;
+                body.vy *= scale;
+            });
+        }
         allGrounded = true;
         state.bodies.forEach((body) => {
             if (!body) return;
@@ -2698,7 +2737,7 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     // the speed a body already built up across a fast multi-event swing.
     state.bodies.forEach((other) => {
         if (!other || other === body || other.dragging) return;
-        sweptBodies.set(other, { vx: other.vx, vy: other.vy });
+        sweptBodies.set(other, { vx: other.vx, vy: other.vy, px: other.x, py: other.y });
     });
     for (let sweepStep = 1; sweepStep <= sweepSteps; sweepStep += 1) {
         const sweepRatio = sweepStep / sweepSteps;
@@ -2709,7 +2748,25 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         const stepDx = body.x - prevSweepX;
         const stepDy = body.y - prevSweepY;
         const catBefore = pushedCat && !pushedCat.dragging ? { x: pushedCat.x, y: pushedCat.y } : null;
+        sweptBodies.forEach((record, other) => { record.px = other.x; record.py = other.y; });
         _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
+        // A deep overlap lets the resolver eject a body by the full overlap in
+        // one step, which reads as the ball teleporting through the cat. Cap
+        // each per-substep position correction; repeated substeps still
+        // accumulate into a full separation.
+        sweptBodies.forEach((record, other) => {
+            if (!other || other === body) return;
+            const dx = other.x - record.px;
+            const dy = other.y - record.py;
+            const drift = Math.hypot(dx, dy);
+            if (drift > 24) {
+                const s = 24 / drift;
+                other.x = record.px + dx * s;
+                other.y = record.py + dy * s;
+            }
+            record.px = other.x;
+            record.py = other.y;
+        });
         // When the drag pushes the grounded cat (a ball ground into it), the
         // animation-frame path also re-checks desktop window edges after the
         // pair resolve; replicate that here so the cat cannot be pushed
@@ -2720,8 +2777,12 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
         // A slow vertical press onto a grounded body used to jam: the Y
         // pushout is cancelled by the floor clamp, and the resolver's
         // downward impulse re-applied every resolve read as the ball
-        // rolling away fast after a slow touch. Clear such contact
-        // horizontally with a gentle slide and no vertical impulse instead.
+        // rolling away fast after a slow touch. Give the grounded body a
+        // sideways sliding velocity instead of teleporting it out by the
+        // overlap: pushing the full overlap every substep read as the ball
+        // jumping sideways each frame, and the forced separation let the
+        // tick re-apply its full contact impulse on every re-contact. A
+        // slide bleeds the ball out of under the cat gradually.
         if (Math.abs(stepDy) > Math.abs(stepDx)) {
             state.bodies.forEach((other) => {
                 if (!other || other === body || other.dragging || other.actionControl || !other.grounded) return;
@@ -2731,11 +2792,8 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
                 const overlapYNow = Math.min(draggedRect.bottom, otherRect.bottom) - Math.max(draggedRect.top, otherRect.top);
                 if (overlapXNow <= 0 || overlapYNow <= 0) return;
                 const awayX = (otherRect.left + otherRect.width / 2) >= (draggedRect.left + draggedRect.width / 2) ? 1 : -1;
-                other.x += awayX * (overlapXNow + 2);
-                other.vx = awayX * 60;
+                other.vx = awayX * 90;
                 other.vy = 0;
-                _clampNekoIdleCat1PlaygroundBodyToBounds(other);
-                _setNekoIdleCat1PlaygroundBodyPosition(other, other.x, other.y, { force: other.desktop });
             });
         }
     }
@@ -2743,20 +2801,34 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     // so a final separation cannot leave a body inside a third one.
     _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
     _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.desktop });
-    // The contact impulse scales with how fast the drag moves: a slow touch
-    // nudges the ball aside gently, a fast swing smacks it into a slide.
-    // The resolver's impulse was a constant and read as the ball rolling
-    // away fast even on a slow touch. Only the impulse added during this
-    // event is scaled; velocities carried over from earlier events (the
-    // inertia of a fast swing) survive untouched.
+    // The resolver's contact impulse was a constant (220px/s however fast
+    // the drag moved), so a lighter ball scaled every touch up by the same
+    // big factor and slow and fast drags looked identical. Recalibrate the
+    // impulse each event added to grow linearly with the drag speed, keeping
+    // the resolver's direction and mass structure (only the constant becomes
+    // proportional): a slow touch nudges, a fast swing smacks.
     const dragSpeed = sweepDistance / (sweepSteps * 0.016);
-    const speedScale = Math.min(1, Math.max(0.12, dragSpeed / 900));
+    state.lastDragSpeedPxPerSec = dragSpeed;
+    const impulseBase = Math.max(20, Math.min(400, dragSpeed * 0.45));
     state.bodies.forEach((other) => {
         if (!other || other === body || other.dragging) return;
-        const velocityBefore = sweptBodies.get(other);
-        if (!velocityBefore) return;
-        other.vx = velocityBefore.vx + (other.vx - velocityBefore.vx) * speedScale;
-        other.vy = velocityBefore.vy + (other.vy - velocityBefore.vy) * speedScale;
+        const before = sweptBodies.get(other);
+        if (!before) return;
+        const dvx = other.vx - before.vx;
+        const dvy = other.vy - before.vy;
+        const addedSpeed = Math.hypot(dvx, dvy);
+        if (addedSpeed <= 1) return;
+        // The resolver set the body's velocity to
+        // 220 * inverseMass * draggedPushRatio; recover the ratio, then
+        // rebuild the same vector at the momentum-scaled magnitude (capped
+        // so a flung ball stays controllable).
+        const inverseMass = Number(other.inverseMass) || 1;
+        const ratio = Math.max(0, Math.min(1,
+            addedSpeed / (_NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC * inverseMass)));
+        const newSpeed = Math.min(900, impulseBase * inverseMass * ratio);
+        const scale = newSpeed / addedSpeed;
+        other.vx = before.vx + dvx * scale;
+        other.vy = before.vy + dvy * scale;
     });
     if (body.id === 'cat') window.NekoDesktopWindowGravity?.dragBody?.(button, body);
     state.pointerMoved = state.pointerMoved || movedPastThreshold;

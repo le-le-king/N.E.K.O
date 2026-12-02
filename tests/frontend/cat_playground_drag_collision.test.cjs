@@ -199,7 +199,9 @@ test('a slow vertical grind never flings the grounded ball into a fast roll', ()
   const pointerStartY = r.body.y + 48;
   let maxSpeed = 0;
   for (let i = 1; i <= 12; i += 1) {
-    movePointer(r, 496, pointerStartY + i * 2); // grind the cat down onto the ball, slowly
+    // Follow the cat's own column: this case isolates the slow vertical
+    // grind (a horizontal step here would be a separate fast swing).
+    movePointer(r, r.body.x + 48, pointerStartY + i * 2);
     const speed = Math.hypot(yarn.vx, yarn.vy);
     if (speed > maxSpeed) maxSpeed = speed;
     // The tick path keeps the original constant contact impulse by design;
@@ -208,6 +210,11 @@ test('a slow vertical grind never flings the grounded ball into a fast roll', ()
     assert.ok(Math.abs(r.body.y - r.body.floorY) <= 0.5, 'the pressed cat stays clamped on the floor');
   }
   return r.runFrames(240).then(() => {
+    if (process.env.NEKO_GRIND_TRACE) {
+      console.log('GRIND: ball=(' + Math.round(yarn.x) + ',' + Math.round(yarn.y) + ') vx=' +
+        yarn.vx.toFixed(1) + ' vy=' + yarn.vy.toFixed(1) + ' catY=' + Math.round(r.body.y) +
+        ' catGrounded=' + r.body.grounded + ' dragging=' + r.body.dragging);
+    }
     // Well below the original full 220 smack, though tick-path accumulation
     // (original logic, unscaled) keeps some residual roll during a sustained
     // grind — the drag-contact sweep itself scales its own impulse down.
